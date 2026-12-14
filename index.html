@@ -1,0 +1,100 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ember Tactics — Turn-Based Strategy</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Arial;background:#171321;color:#f5f0ff;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+h1{margin:14px 0 2px}.sub{opacity:.85;margin-bottom:10px}
+#board{display:grid;grid-template-columns:repeat(8,64px);gap:4px;background:#2a2140;padding:10px;border-radius:16px;box-shadow:0 18px 50px #0009}
+.cell{width:64px;height:64px;border-radius:10px;background:#3d315e;position:relative;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:34px;transition:.15s}
+.cell:hover{filter:brightness(1.2)}.cell.forest{background:#24513c}.cell.water{background:#1d4e6b;cursor:default}.cell.hill{background:#6b5636}
+.cell.move{outline:3px solid #7bf1a8;outline-offset:-3px}.cell.attack{outline:3px solid #ff5964;outline-offset:-3px}.cell.sel{outline:4px solid #ffd166;outline-offset:-4px}
+.hp{position:absolute;bottom:3px;left:5px;right:5px;height:7px;background:#000a;border-radius:99px;overflow:hidden}.hp i{display:block;height:100%;background:#7bf1a8}.enemy .hp i{background:#ff5964}
+.tag{position:absolute;top:2px;right:5px;font-size:11px;font-weight:800;background:#0008;padding:1px 5px;border-radius:99px}
+#hud{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:12px}.pill{background:#ffffff1c;border:1px solid #ffffff33;padding:8px 14px;border-radius:999px;font-weight:700}
+button{background:#ffd166;border:0;padding:12px 22px;border-radius:999px;font-size:16px;font-weight:800;cursor:pointer;color:#3a2700}button:hover{filter:brightness(1.07)}button:disabled{opacity:.5}
+#msg{min-height:30px;font-size:18px;font-weight:700;text-align:center;padding:0 12px}
+#info{max-width:640px;text-align:center;opacity:.92;line-height:1.5;padding:0 12px 18px;font-size:14px}
+@media(max-width:580px){#board{grid-template-columns:repeat(8,11vw)}.cell{width:11vw;height:11vw;font-size:6vw}}
+</style></head><body>
+<h1>⚔️ Ember Tactics</h1><div class="sub">Command your squad. Defeat all enemies before they defeat you.</div>
+<div id="board"></div>
+<div id="hud"><span class="pill">🔄 Turn <span id="turn">1</span></span><span class="pill" id="phase">Your move</span><span class="pill">💙 Heroes <span id="heroes">4</span></span><span class="pill">❤️ Enemies <span id="enemies">4</span></span></div>
+<div id="msg">Select a hero (blue outline units on the left).</div>
+<div style="margin:8px"><button id="end">End Turn ▶</button> <button id="restart">Restart</button></div>
+<p id="info"><b>Units:</b> 🛡️ Knight — tough, melee &nbsp; 🏹 Archer — range 3 &nbsp; 🔮 Mage — range 2, heavy damage &nbsp; 🐴 Rider — fast, long move.<br>
+<b>Terrain:</b> 🌲 forest = +2 defense, ⛰️ hill = +1 attack, 🌊 water = blocked.<br>
+Click a hero → green tiles = move, red tiles = attack. Each hero may move once and attack once per turn (in any order). Then End Turn and the enemy AI moves.</p>
+<script>
+const W=8,H=8,board=document.getElementById('board'),msg=document.getElementById('msg');
+const terrain={}; // key x,y -> forest/hill/water
+[[2,1,'forest'],[2,2,'forest'],[5,5,'forest'],[5,6,'forest'],[3,5,'hill'],[4,2,'hill'],[4,3,'water'],[4,4,'water'],[3,3,'water']].forEach(([x,y,t])=>terrain[x+','+y]=t);
+const TYPES={knight:{e:'🛡️',hp:30,atk:9,move:3,range:1,name:'Knight'},archer:{e:'🏹',hp:18,atk:7,move:3,range:3,name:'Archer'},mage:{e:'🔮',hp:16,atk:12,move:2,range:2,name:'Mage'},rider:{e:'🐴',hp:24,atk:8,move:5,range:1,name:'Rider'},
+brute:{e:'👹',hp:32,atk:9,move:3,range:1,name:'Brute'},goblin:{e:'👺',hp:18,atk:7,move:4,range:1,name:'Goblin'},shaman:{e:'🧙',hp:18,atk:11,move:2,range:2,name:'Shaman'},wolf:{e:'🐺',hp:20,atk:8,move:5,range:1,name:'Wolf'}};
+let units=[],sel=null,turn=1,phase='player',busy=false;
+function mk(type,side,x,y){const t=TYPES[type];return{type,side,x,y,hp:t.hp,max:t.hp,atk:t.atk,move:t.move,range:t.range,e:t.e,name:t.name,moved:false,attacked:false}}
+function reset(){units=[mk('knight','hero',0,1),mk('archer','hero',0,3),mk('mage','hero',0,5),mk('rider','hero',1,6),
+mk('brute','enemy',7,6),mk('goblin','enemy',7,4),mk('shaman','enemy',7,2),mk('wolf','enemy',6,1)];
+sel=null;turn=1;phase='player';busy=false;setMsg('Select a hero.');render()}
+function setMsg(t){msg.textContent=t}
+const at=(x,y)=>units.find(u=>u.hp>0&&u.x===x&&u.y===y);
+const dist=(a,b)=>Math.abs(a.x-b.x)+Math.abs(a.y-b.y);
+function reachable(u){ // BFS respecting water + occupied
+ let seen={[u.x+','+u.y]:0},q=[{x:u.x,y:u.y,d:0}],out=[];
+ while(q.length){let c=q.shift();if(c.d>0)out.push(c);if(c.d===u.move)continue;
+  for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){let nx=c.x+dx,ny=c.y+dy,k=nx+','+ny;
+   if(nx<0||ny<0||nx>=W||ny>=H||k in seen||terrain[k]==='water'||at(nx,ny))continue;
+   seen[k]=c.d+1;q.push({x:nx,y:ny,d:c.d+1})}}
+ return out}
+function targets(u){return units.filter(v=>v.hp>0&&v.side!==u.side&&dist(u,v)<=u.range)}
+function damage(att,def){let d=att.atk+(terrain[att.x+','+att.y]==='hill'?1:0)-(terrain[def.x+','+def.y]==='forest'?2:0);
+ d=Math.max(1,d+Math.floor(Math.random()*3)-1);def.hp-=d;return d}
+function checkEnd(){let h=units.filter(u=>u.side==='hero'&&u.hp>0).length,e=units.filter(u=>u.side==='enemy'&&u.hp>0).length;
+ document.getElementById('heroes').textContent=h;document.getElementById('enemies').textContent=e;
+ if(e===0){phase='over';setMsg('🏆 Victory in '+turn+' turns! Press Restart to play again.');return true}
+ if(h===0){phase='over';setMsg('💀 Defeat on turn '+turn+'. Press Restart and try new tactics.');return true}return false}
+function render(){board.innerHTML='';document.getElementById('turn').textContent=turn;
+ document.getElementById('phase').textContent=phase==='player'?'Your move':phase==='enemy'?'Enemy moving…':'Game over';
+ document.getElementById('end').disabled=phase!=='player'||busy;
+ let moves=sel&&!sel.moved?reachable(sel):[],targs=sel&&!sel.attacked?targets(sel):[];
+ for(let y=0;y<H;y++)for(let x=0;x<W;x++){let c=document.createElement('div');c.className='cell '+(terrain[x+','+y]||'');
+  let u=at(x,y);
+  if(moves.some(m=>m.x===x&&m.y===y))c.classList.add('move');
+  if(u&&targs.includes(u))c.classList.add('attack');
+  if(u&&u===sel)c.classList.add('sel');
+  let terrIcon=terrain[x+','+y]==='forest'?'🌲':terrain[x+','+y]==='hill'?'⛰️':terrain[x+','+y]==='water'?'🌊':'';
+  c.innerHTML=(u?`<span title="${u.name} HP ${u.hp}/${u.max} ATK ${u.atk}">${u.e}</span><span class="tag">${u.hp}</span><span class="hp ${u.side}"><i style="width:${Math.max(0,u.hp/u.max*100)}%"></i></span>`
+    :`<span style="opacity:.55;font-size:22px">${terrIcon}</span>`);
+  if(u&&u.side==='enemy')c.classList.add('enemy');
+  if(u&&u.side==='hero'&&(u.moved&&u.attacked))c.style.opacity=.45;
+  c.onclick=()=>click(x,y);board.appendChild(c)}
+ checkEnd()}
+function describe(u){return `${u.e} ${u.name} — HP ${u.hp}/${u.max}, ATK ${u.atk}, move ${u.move}, range ${u.range}${u.moved?' · moved':''}${u.attacked?' · attacked':''}`}
+function click(x,y){if(phase!=='player'||busy)return;let u=at(x,y);
+ if(sel&&u&&u.side==='enemy'&&!sel.attacked&&targets(sel).includes(u)){
+   let d=damage(sel,u);sel.attacked=true;
+   setMsg(`${sel.e} ${sel.name} hits ${u.e} ${u.name} for ${d}!`+(u.hp<=0?' Enemy defeated! 💥':''));
+   if(sel.moved)sel=null;render();return}
+ if(sel&&!u&&!sel.moved&&reachable(sel).some(m=>m.x===x&&m.y===y)){
+   sel.x=x;sel.y=y;sel.moved=true;setMsg(describe(sel)+'. Now attack a red target or pick another hero.');
+   if(sel.attacked)sel=null;render();return}
+ if(u&&u.side==='hero'){sel=u;setMsg(describe(u));render();return}
+ if(u)setMsg(describe(u));}
+async function enemyTurn(){phase='enemy';sel=null;render();await wait(600);
+ for(const e of units.filter(u=>u.side==='enemy'&&u.hp>0)){
+   if(phase==='over')break;
+   let heroes=units.filter(u=>u.side==='hero'&&u.hp>0);if(!heroes.length)break;
+   // move toward nearest hero (best reachable tile minimizing distance, prefer forest/hill)
+   let near=heroes.sort((a,b)=>dist(e,a)-dist(e,b))[0];
+   if(dist(e,near)>e.range){let opts=reachable(e);
+     opts.sort((a,b)=>{let da=Math.abs(a.x-near.x)+Math.abs(a.y-near.y),db=Math.abs(b.x-near.x)+Math.abs(b.y-near.y);
+       let ba=(terrain[a.x+','+a.y]==='forest'?-.4:0),bb=(terrain[b.x+','+b.y]==='forest'?-.4:0);return da+ba-(db+bb)});
+     if(opts.length){e.x=opts[0].x;e.y=opts[0].y;render();await wait(420)}}
+   let t=targets(e).sort((a,b)=>a.hp-b.hp)[0];
+   if(t){let d=damage(e,t);setMsg(`${e.e} ${e.name} hits ${t.e} ${t.name} for ${d}!`+(t.hp<=0?' Hero down! 💥':''));render();await wait(650)}
+   if(checkEnd()){render();return}
+ }
+ turn++;units.forEach(u=>{u.moved=false;u.attacked=false});phase='player';setMsg('Turn '+turn+' — your move.');render()}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+document.getElementById('end').onclick=()=>{if(phase==='player'&&!busy){busy=true;enemyTurn().finally(()=>{busy=false;render()})}};
+document.getElementById('restart').onclick=reset;
+reset();
+</script></body></html>
